@@ -66,6 +66,7 @@ def _update_entry(asset_id, change):
         crops = read_all_crop_metadata()
         entry = crops.setdefault(asset_id, {})
         change(entry)
+        _prune_metadata(entry)
         for orientation in ORIENTATIONS:
             if orientation in entry and not entry[orientation]:
                 del entry[orientation]
@@ -76,6 +77,20 @@ def _update_entry(asset_id, change):
 
 def saved_crop(entry, orientation):
     return (entry.get(orientation) or {}).get("crop")
+
+
+def _prune_metadata(entry):
+    """Keep metadata checkpoints only for crop assets still current and present."""
+    record = entry.get('metadata')
+    if not record:
+        return
+    if not any(saved_crop(entry, o) for o in ORIENTATIONS):
+        entry.pop('metadata', None)
+        return
+    current_ids = {(entry[o].get('uploaded') or {}).get('asset_id') for o in ORIENTATIONS
+                   if saved_crop(entry, o) and not needs_upload(entry, o)}
+    record['applied'] = {key: value for key, value in (record.get('applied') or {}).items()
+                         if key in current_ids}
 
 
 def save_crop(asset_id, orientation, crop):
@@ -145,6 +160,7 @@ def forget_missing_uploads(present_ids, find_legacy, listed_at):
                 del state["uploaded"]
                 if not state:
                     del entry[orientation]
+                _prune_metadata(entry)
                 changed.append(asset_id)
         if changed:
             write_json_atomic(CROP_METADATA_FILE, {"crops": {k: v for k, v in crops.items() if v}})
@@ -241,6 +257,7 @@ def remove_cached_image(asset_id):
 
 
 def _describe(asset_id, source, entry):
+    from utils.metadata_workflow import metadata_view
     filename = os.path.basename(source.get("file_path", ""))
     if not filename:
         raise ValueError("metadata has no file_path")
@@ -255,6 +272,7 @@ def _describe(asset_id, source, entry):
         "needs_upload": {o: needs_upload(entry, o) for o in ORIENTATIONS},
         "faces": source.get("faces") or [],
         "status": image_status(entry),
+        "metadata": metadata_view(entry, filename, __import__('config').settings['metadata']['model']),
     }
 
 

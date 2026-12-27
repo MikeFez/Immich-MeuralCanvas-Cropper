@@ -37,7 +37,7 @@ function hideSettingsModal() {
 }
 
 function fillSettingsForm(settings, configured) {
-    const { immich, meural, dimensions, sync, display } = settings;
+    const { immich, meural, dimensions, sync, display, metadata } = settings;
     window.ELEMENTS.settingsWelcomeEl.hidden = configured;
     settingsField('url').value = immich.url;
     settingsField('api_key').value = '';
@@ -56,6 +56,14 @@ function fillSettingsForm(settings, configured) {
         settingsField(`${orientation}_height`).value = height;
     }
     settingsField('native_resolution').checked = Boolean(dimensions.native_resolution);
+    settingsField('metadata_enabled').checked = Boolean(metadata.enabled);
+    settingsField('metadata_url').value = metadata.base_url || '';
+    settingsField('metadata_model').value = metadata.model || '';
+    settingsField('metadata_key').value = '';
+    settingsField('metadata_key').placeholder = metadata.has_api_key ? 'Saved (leave blank to keep)' : 'Leave blank if not needed';
+    settingsField('metadata_effort').value = metadata.reasoning_effort || '';
+    settingsField('metadata_tokens').value = metadata.max_tokens || 0;
+    document.getElementById('metadata-connection-status').textContent = '';
 }
 
 /** The key may stay blank only while the URL is the saved one. */
@@ -174,8 +182,41 @@ function readSettingsForm() {
             portrait_size: [number('portrait_width'), number('portrait_height')],
             landscape_size: [number('landscape_width'), number('landscape_height')],
             native_resolution: settingsField('native_resolution').checked
-        }
+        },
+        metadata: metadataFormValues()
     };
+}
+
+function metadataFormValues() {
+    return {
+        enabled: settingsField('metadata_enabled').checked,
+        base_url: settingsField('metadata_url').value.trim(),
+        model: settingsField('metadata_model').value.trim(),
+        api_key: settingsField('metadata_key').value,
+        reasoning_effort: settingsField('metadata_effort').value,
+        max_tokens: Number(settingsField('metadata_tokens').value)
+    };
+}
+
+async function checkMetadataConnection(kind) {
+    const status = document.getElementById('metadata-connection-status');
+    const button = settingsField(kind === 'models' ? 'metadata_models' : 'metadata_test');
+    button.disabled = true;
+    status.textContent = kind === 'models' ? 'Loading models…' : 'Testing image input…';
+    try {
+        const data = await postJSON(`/metadata/${kind}`, metadataFormValues());
+        if (kind === 'models') {
+            document.getElementById('metadata-model-options').replaceChildren(
+                ...data.models.map(model => new Option(model, model)));
+            status.textContent = `${data.models.length} model(s) found; choose one that supports images`;
+        } else {
+            status.textContent = data.message;
+        }
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
 }
 
 async function saveSettings(event) {
@@ -233,6 +274,8 @@ function setupSettingsModal() {
     settingsField('close').addEventListener('click', hideSettingsModal);
     settingsField('cancel').addEventListener('click', hideSettingsModal);
     settingsField('load_albums').addEventListener('click', loadAlbums);
+    settingsField('metadata_models').addEventListener('click', () => checkMetadataConnection('models'));
+    settingsField('metadata_test').addEventListener('click', () => checkMetadataConnection('test'));
     settingsField('split_output_albums').addEventListener('change', updateSplitOutputs);
     settingsField('add_device').addEventListener('click', () => {
         const row = deviceRow();

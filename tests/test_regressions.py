@@ -1372,6 +1372,178 @@ class CropRegressionTests(unittest.TestCase):
         with patch.object(config, 'is_configured', return_value=False):
             self.assertEqual(self.app.initial_sync(), (None, False))
 
+    def test_metadata_settings_are_optional_and_key_is_redacted(self):
+        self.keep_settings()
+        payload = self.settings_payload()
+        payload['metadata'] = {'enabled': True, 'base_url': 'http://athena.lan:8090/v1',
+                               'model': 'vision-model', 'api_key': 'private-test-key',
+                               'reasoning_effort': 'low', 'max_tokens': 4096}
+        response = self.client.put('/settings', json=payload)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertTrue(response.json['settings']['metadata']['has_api_key'])
+        self.assertNotIn('private-test-key', json.dumps(response.json))
+        payload['metadata']['api_key'] = ''
+        self.assertEqual(self.client.put('/settings', json=payload).status_code, 200)
+        self.assertEqual(self.app.config.settings['metadata']['api_key'], 'private-test-key')
+        payload['metadata']['base_url'] = 'http://another.lan:8090/v1'
+        self.assertEqual(self.client.put('/settings', json=payload).status_code, 200)
+        self.assertEqual(self.app.config.settings['metadata']['api_key'], '')
+
+    def test_metadata_analyzes_once_and_applies_to_both_uploaded_crops(self):
+        self.save()
+        self.uploaded('portrait')
+        self.uploaded('landscape')
+        config = self.app.config.settings['metadata']
+        reply = {'choices': [{'message': {'content': json.dumps({
+            'tags': ['forest', 'trees'], 'description': 'A forest beside a lake.'})}}]}
+        with patch.dict(config, base_url='http://llm/v1', model='vision', api_key=''), \
+             patch('requests.post', return_value=Mock(json=Mock(return_value=reply),
+                                                     raise_for_status=Mock())) as llm, \
+             patch.object(self.app.immich_handler, 'get_tags', return_value=[]), \
+             patch.object(self.app.immich_handler, 'create_tag',
+                          side_effect=lambda name: {'id': name, 'name': name}), \
+             patch.object(self.app.immich_handler, 'get_asset_details',
+                          return_value={'tags': [], 'exifInfo': {'description': ''}}), \
+             patch.object(self.app.immich_handler, 'tag_asset') as tag, \
+             patch.object(self.app.immich_handler, 'update_description') as description:
+            job = self.run_job('/metadata/run')
+            self.assertTrue(job['result']['success'], job)
+            self.assertEqual(llm.call_count, 1)
+            content = llm.call_args.kwargs['json']['messages'][0]['content']
+            self.assertEqual(sum(part['type'] == 'image_url' for part in content), 2)
+            self.assertEqual(tag.call_count, 4)
+            self.assertEqual(description.call_count, 2)
+            self.assertEqual(self.image()['metadata']['status'], 'applied')
+
+    def test_metadata_edits_wait_for_apply_and_description_conflicts(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        self.uploaded('portrait')
+        config = self.app.config.settings['metadata']
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        with patch.dict(config, base_url='http://llm/v1', model='vision'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            workflow.save_result(ASSET, workflow.fingerprint(ASSET, entry, path, 'vision'),
+                                 'vision', {'tags': ['lake'], 'description': 'A lake.'})
+            response = self.client.put(f'/metadata/{ASSET}/draft', json={
+                'tags': ['water'], 'description': 'Still water.'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json['image']['metadata']['status'], 'needs apply')
+            self.assertEqual(self.app.metadata_candidates(automatic=True), [])
+            with patch.object(self.app.immich_handler, 'get_tags', return_value=[]), \
+                 patch.object(self.app.immich_handler, 'get_asset_details',
+                              return_value={'tags': [], 'exifInfo': {'description': 'Manually written'}}), \
+                 patch.object(self.app.immich_handler, 'tag_asset') as tag:
+                with self.assertRaisesRegex(ValueError, 'description changed'):
+                    workflow.apply_metadata(ASSET, path, 'vision', self.app.immich_handler)
+                tag.assert_not_called()
+            self.assertEqual(self.client.post(f'/metadata/{ASSET}/suggestion').status_code, 200)
+            self.assertEqual(self.image()['metadata']['current']['description'], 'A lake.')
+
+    def test_reupload_reuses_image_level_result(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        self.uploaded('portrait')
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        with patch.dict(self.app.config.settings['metadata'], model='vision', base_url='http://llm/v1'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            workflow.save_result(ASSET, workflow.fingerprint(ASSET, entry, path, 'vision'),
+                                 'vision', {'tags': ['lake'], 'description': 'A lake.'})
+            self.files.mark_uploaded(ASSET, 'portrait', 'replacement', PORTRAIT,
+                                     self.app.config.SIZES['portrait'])
+            with patch('requests.post') as llm:
+                self.assertFalse(workflow.analyze(ASSET, path, self.app.config.settings['metadata']))
+                llm.assert_not_called()
+            self.assertEqual(self.image()['metadata']['status'], 'needs apply')
+
+    def test_metadata_edit_removes_only_tags_the_workflow_added(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        self.uploaded('portrait')
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        remote_tags = {'manual'}
+        remote_description = ''
+        def details(_):
+            return {'tags': [{'id': tag} for tag in remote_tags],
+                    'exifInfo': {'description': remote_description}}
+        def tag(tag_id, _):
+            remote_tags.add(tag_id)
+        def untag(tag_id, _):
+            remote_tags.remove(tag_id)
+        def description(_, value):
+            nonlocal remote_description
+            remote_description = value
+        with patch.dict(self.app.config.settings['metadata'], model='vision', base_url='http://llm/v1'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            workflow.save_result(ASSET, workflow.fingerprint(ASSET, entry, path, 'vision'),
+                                 'vision', {'tags': ['lake'], 'description': 'A lake.'})
+            with patch.object(self.app.immich_handler, 'get_tags', return_value=[
+                    {'id': 'lake', 'name': 'lake'}, {'id': 'manual', 'name': 'manual'}]), \
+                 patch.object(self.app.immich_handler, 'get_asset_details', side_effect=details), \
+                 patch.object(self.app.immich_handler, 'tag_asset', side_effect=tag), \
+                 patch.object(self.app.immich_handler, 'untag_asset', side_effect=untag), \
+                 patch.object(self.app.immich_handler, 'update_description', side_effect=description):
+                workflow.apply_metadata(ASSET, path, 'vision', self.app.immich_handler)
+                self.assertEqual(remote_tags, {'manual', 'lake'})
+                workflow.save_draft(ASSET, {'tags': [], 'description': 'A lake.'})
+                workflow.apply_metadata(ASSET, path, 'vision', self.app.immich_handler)
+                self.assertEqual(remote_tags, {'manual'})
+
+    def test_failed_metadata_is_visible_until_the_crop_changes(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        with patch.dict(self.app.config.settings['metadata'], model='vision'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            attempted = workflow.fingerprint(ASSET, entry, path, 'vision')
+            workflow.set_error(ASSET, 'LLM offline', attempted)
+            self.assertEqual(self.image()['metadata']['status'], 'error')
+            changed = {**PORTRAIT, 'x': PORTRAIT['x'] + 1}
+            self.assertEqual(self.crop(crop=changed).status_code, 200)
+            self.assertEqual(self.image()['metadata']['status'], 'needs analysis')
+
+    def test_reset_removes_image_metadata_record(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        with patch.dict(self.app.config.settings['metadata'], model='vision'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            workflow.save_result(ASSET, workflow.fingerprint(ASSET, entry, path, 'vision'),
+                                 'vision', {'tags': ['lake'], 'description': 'A lake.'})
+            self.assertIn('metadata', self.files.read_all_crop_metadata()[ASSET])
+            self.files.delete_crops(ASSET)
+            self.assertEqual(self.files.read_all_crop_metadata(), {})
+
+    def test_metadata_job_retry_keeps_regenerate_option(self):
+        from utils import metadata_workflow as workflow
+        self.save(both=False)
+        path = str(Path(self.app.config.INPUT_FOLDER) / f'{ASSET}.jpg')
+        config = self.app.config.settings['metadata']
+        reply = {'choices': [{'message': {'content': json.dumps({
+            'tags': ['new'], 'description': 'New description.'})}}]}
+        with patch.dict(config, base_url='http://llm/v1', model='vision'):
+            entry = self.files.read_all_crop_metadata()[ASSET]
+            workflow.save_result(ASSET, workflow.fingerprint(ASSET, entry, path, 'vision'),
+                                 'vision', {'tags': ['old'], 'description': 'Old description.'})
+            with patch('requests.post', side_effect=[ConnectionError('offline'),
+                    Mock(json=Mock(return_value=reply), raise_for_status=Mock())]) as llm:
+                started = self.client.post(f'/metadata/{ASSET}/run', json={'regenerate': True})
+                self.assertEqual(started.status_code, 202)
+                self.app.jobs.join(5)
+                first = self.app.jobs.get(started.json['job']['id'])
+                self.assertEqual(first['result']['success'], False)
+                retried = self.client.post(f"/jobs/{first['id']}/retry")
+                self.assertEqual(retried.status_code, 202)
+                self.app.jobs.join(5)
+                self.assertEqual(llm.call_count, 2)
+                self.assertEqual(self.image()['metadata']['current']['description'], 'New description.')
+
+    def test_metadata_parser_accepts_reasoning_prefix(self):
+        from utils.metadata_workflow import parse_reply
+        result = parse_reply('<think>Considering the scene.</think>\n```json\n'
+                             '{"description":"A lake.","tags":["Water","water"]}\n```')
+        self.assertEqual(result, {'description': 'A lake.', 'tags': ['Water']})
+
 
 if __name__ == '__main__':
     unittest.main()

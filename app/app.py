@@ -38,6 +38,7 @@ from utils.image_processor import render_image, write_image_atomic, validate_cro
 from utils.meural_handler import MeuralHandler
 from utils.jobs import JobRunner
 from utils.render_cache import cached_render
+from utils import metadata_workflow as metadata_flow
 
 # Configure logging
 logging.basicConfig(
@@ -185,8 +186,13 @@ def output_album_assets():
     return by_orientation
 
 
-def start_job(kind, work):
-    return jobs.start(kind, work, scope=job_scope())
+def start_job(kind, work, options=None):
+    scope = job_scope()
+    if kind == 'metadata':
+        scope = {**scope, 'llm_url': config.settings['metadata']['base_url'],
+                 'llm_model': config.settings['metadata']['model'],
+                 'metadata_options': options or {}}
+    return jobs.start(kind, work, scope=scope)
 
 
 def initial_sync():
@@ -205,12 +211,15 @@ def sync_due(now=None):
 
 
 def schedule_syncs(tick=30):
-    """Sync the input album on the configured interval, skipping while any job runs."""
+    """Run independent sync and metadata discovery while the worker is idle."""
     def loop():
         while True:
             time.sleep(tick)
             if sync_due() and not jobs.running():
                 start_job("sync", run_sync)
+            elif config.settings['metadata']['enabled'] and not jobs.running():
+                if metadata_candidates(automatic=True):
+                    start_job('metadata', run_metadata)
     threading.Thread(target=loop, name="sync-schedule", daemon=True).start()
 
 
@@ -237,6 +246,7 @@ def settings_view():
     """Settings for the Settings form. The API key itself never leaves the server."""
     view = copy.deepcopy(config.settings)
     view["immich"]["has_api_key"] = bool(view["immich"].pop("api_key"))
+    view["metadata"]["has_api_key"] = bool(view["metadata"].pop("api_key"))
     return {"success": True, "settings": view, "configured": config.is_configured()}
 
 
@@ -282,6 +292,59 @@ def update_settings():
     meural_handler.configure(new["meural"]["devices"])
     logging.info("Settings saved to %s", config.CONFIG_FILE)
     return jsonify(settings_view())
+
+
+def metadata_login(data):
+    """A test connection may use the saved key only for its saved endpoint."""
+    saved = config.settings['metadata']
+    base = (data.get('base_url') or '').strip().rstrip('/')
+    model = (data.get('model') or '').strip()
+    if not re.fullmatch(r'https?://[^\s]+/v1', base):
+        abort(400, 'LLM URL must start with http:// or https:// and end in /v1')
+    key = (data.get('api_key') or '').strip()
+    if not key and base == saved['base_url']:
+        key = saved['api_key']
+    return {**saved, 'base_url': base, 'model': model, 'api_key': key}
+
+
+@app.route('/metadata/models', methods=['POST'])
+def metadata_models():
+    login = metadata_login(request.get_json(silent=True) or {})
+    try:
+        return jsonify(models=metadata_flow.list_models(login))
+    except requests.RequestException as error:
+        abort(502, f'Could not list models: {error}')
+
+
+@app.route('/metadata/test', methods=['POST'])
+def metadata_test():
+    login = metadata_login(request.get_json(silent=True) or {})
+    if not login['model']:
+        abort(400, 'Select a model')
+    import base64
+    import secrets
+    from PIL import Image
+    sample = io.BytesIO()
+    color = secrets.choice(('red', 'green', 'blue'))
+    Image.new('RGB', (128, 128), color).save(sample, format='JPEG')
+    body = {'model': login['model'], 'stream': False, 'messages': [{'role': 'user', 'content': [
+        {'type': 'text', 'text': 'What is the dominant color of this image? Reply with one word.'},
+        {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(sample.getvalue()).decode()}}
+    ]}]}
+    headers = {'Authorization': f"Bearer {login['api_key']}"} if login['api_key'] else {}
+    try:
+        response = requests.post(login['base_url'] + '/chat/completions', json=body,
+                                 headers=headers, timeout=(5, 60))
+        response.raise_for_status()
+        answer = response.json()['choices'][0]['message']['content']
+        answer = re.sub(r'<think>.*?</think>', '', answer, flags=re.S)
+        if color not in answer.lower():
+            abort(502, 'The model did not identify the test image; select a vision-capable model')
+    except requests.RequestException as error:
+        abort(502, f'Could not test the image model: {error}')
+    except (KeyError, IndexError, TypeError, ValueError):
+        abort(502, 'The image model returned an unexpected response')
+    return jsonify(success=True, message='Vision model is ready')
 
 
 @app.route("/images")
@@ -398,14 +461,25 @@ def retry_job(job_id):
         abort(404, 'Job not found')
     if job['status'] == 'running':
         abort(409, 'This job is still running')
-    if job['scope'] != job_scope():
+    expected_scope = job_scope()
+    if job['kind'] == 'metadata':
+        expected_scope = {**expected_scope, 'llm_url': config.settings['metadata']['base_url'],
+                          'llm_model': config.settings['metadata']['model']}
+    recorded_scope = {key: value for key, value in (job['scope'] or {}).items()
+                      if key != 'metadata_options'}
+    if recorded_scope != expected_scope:
         abort(409, 'Immich settings changed; start a new sync or upload instead')
     asset_ids = list(dict.fromkeys([*job['errors'], *job['remaining_assets']]))
     if not asset_ids and job['status'] not in ('failed', 'interrupted', 'cancelled'):
         abort(400, 'This job has no failed images to retry')
-    work = run_sync if job['kind'] == 'sync' else run_upload_all
+    work = {'sync': run_sync, 'upload-all': run_upload_all, 'metadata': run_metadata}.get(job['kind'])
+    if not work:
+        abort(400, 'Unknown job type')
     # A failure before listing the album has no known targets; repeat discovery.
-    return job_response(*start_job(job['kind'], lambda progress: work(progress, asset_ids or None)))
+    options = (job['scope'] or {}).get('metadata_options') or {}
+    return job_response(*start_job(job['kind'],
+        lambda progress: work(progress, asset_ids or None, **options) if job['kind'] == 'metadata'
+        else work(progress, asset_ids or None), options=options))
 
 
 class UploadFailure(RuntimeError):
@@ -538,6 +612,96 @@ def run_upload_all(progress, asset_ids=None):
 def upload_all_processed():
     """Start uploading all saved crops; poll /jobs/<id> for progress."""
     return job_response(*start_job("upload-all", run_upload_all))
+
+
+def metadata_candidates(automatic=False):
+    images = get_image_list()
+    statuses = {'needs analysis', 'needs apply'} if automatic else {'needs analysis', 'needs apply', 'error'}
+    return [image['asset_id'] for image in images if image['metadata']['status'] in statuses
+            and (not automatic or (image['metadata'].get('targets') and
+                                   not image['metadata'].get('manual_hold')))]
+
+
+def run_metadata(progress, asset_ids=None, force=False, apply_only=False, overwrite=False):
+    config_llm = config.settings['metadata'].copy()
+    if not config_llm['base_url'] or not config_llm['model']:
+        raise ValueError('Configure an LLM URL and vision model in Settings')
+    selected = asset_ids if asset_ids is not None else metadata_candidates()
+    progress.plan(selected)
+    failed, processed = [], []
+    for asset_id in selected:
+        if progress.cancelled():
+            break
+        error = None
+        path = None
+        try:
+            path = source_path(asset_id)
+            if not apply_only:
+                metadata_flow.analyze(asset_id, path, config_llm, force=force)
+            entry = read_all_crop_metadata().get(asset_id, {})
+            state = metadata_flow.metadata_view(entry, os.path.basename(path), config_llm['model'])
+            if state['status'] == 'needs review' or (state['manual_hold'] and not apply_only):
+                pass
+            elif state['targets']:
+                metadata_flow.apply_metadata(asset_id, path, config_llm['model'], immich_handler,
+                                             overwrite=overwrite)
+            processed.append(asset_id)
+        except Exception as exception:
+            error = str(exception)
+            failed.append(asset_id)
+            attempted = None
+            if path:
+                try:
+                    attempted = metadata_flow.fingerprint(
+                        asset_id, read_all_crop_metadata().get(asset_id, {}), path, config_llm['model'])
+                except OSError:
+                    pass
+            metadata_flow.set_error(asset_id, error, attempted)
+        progress.complete(asset_id, error)
+        progress.result({'processed': processed, 'failed': failed})
+    return {'success': not failed, 'processed': processed, 'failed': failed}
+
+
+@app.route('/metadata/run', methods=['POST'])
+def metadata_batch():
+    return job_response(*start_job('metadata', run_metadata))
+
+
+@app.route('/metadata/<identifier>/run', methods=['POST'])
+@asset_route()
+def metadata_single(asset_id):
+    data = request.get_json(silent=True) or {}
+    if not get_image(asset_id):
+        abort(404, 'Image not found')
+    options = {'force': bool(data.get('regenerate')), 'apply_only': bool(data.get('apply_only')),
+               'overwrite': bool(data.get('overwrite'))}
+    return job_response(*start_job('metadata',
+        lambda progress: run_metadata(progress, [asset_id], **options), options=options))
+
+
+@app.route('/metadata/<identifier>/draft', methods=['PUT'])
+@asset_route(lock=True)
+def metadata_draft(asset_id):
+    if not get_image(asset_id):
+        abort(404, 'Image not found')
+    data = request.get_json(silent=True) or {}
+    try:
+        metadata_flow.save_draft(asset_id, data, review=True)
+    except ValueError as error:
+        abort(400, str(error))
+    return image_response(asset_id)
+
+
+@app.route('/metadata/<identifier>/suggestion', methods=['POST'])
+@asset_route(lock=True)
+def metadata_suggestion(asset_id):
+    if not get_image(asset_id):
+        abort(404, 'Image not found')
+    try:
+        metadata_flow.use_suggestion(asset_id)
+    except ValueError as error:
+        abort(400, str(error))
+    return image_response(asset_id)
 
 
 @app.route("/delete-original", methods=["DELETE"])

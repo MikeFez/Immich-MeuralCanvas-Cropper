@@ -237,10 +237,32 @@ Open **Settings** (top right). On first start it opens by itself.
 4. **Save**. Settings take effect immediately, without a restart, and choosing
    a different input album starts a sync.
 
+### AI tags and descriptions
+
+The **Metadata** pane lists only photos with saved crops. A vision model analyzes
+the saved portrait and landscape views together in one request per photo. It
+suggests one description and one set of tags, which are applied to the uploaded
+crop assets in Immich; the original photo is never changed. The pane lets you
+edit, regenerate, save a draft, apply, retry failures, and process older crops.
+
+In Settings, enter an OpenAI-compatible base URL ending in `/v1` (for example,
+`http://athena.lan:8090/v1`), select a **vision-capable** model, and optionally
+enter a bearer API key. **Load models** lists server models; **Test image model**
+checks that the selected model can see image input. If the app runs in Docker,
+the endpoint hostname must be reachable from the container. Turn on automatic
+metadata to analyze and apply after upload. When it is off, you can still use
+the pane manually. LLM or Immich metadata errors do not block crop uploads.
+
+Manual edits remain local until you choose **Save and apply**. If a crop changes
+after you edited its metadata, review the new suggestion before applying. If a
+description changed directly in Immich, the pane reports a conflict and offers
+an explicit overwrite action. Other Immich tags are preserved.
+
 Settings are saved to `config/config.yaml` (`/config/config.yaml` in Docker),
-readable only by the app's user. The API key is never sent back to the browser:
-its field shows "Saved", and leaving it blank keeps it. **Changing the server
-URL requires entering the key again**, so the saved key can't be sent to a
+readable only by the app's user. Saved Immich and LLM API keys are never sent
+back to the browser: their fields show "Saved", and leaving them blank keeps
+them for the same endpoint. **Changing a server URL requires entering its key
+again**, so the saved key can't be sent to a
 different server. The app has no login, so anyone who can reach it can change
 settings, but not read the key.
 
@@ -267,6 +289,15 @@ immich:
   # Optional: a separate album per orientation (falls back to output_album_id)
   # output_album_portrait_id: "album-id-for-portrait-crops"
   # output_album_landscape_id: "album-id-for-landscape-crops"
+
+# Optional vision model for tags and descriptions on uploaded crops
+metadata:
+  enabled: false
+  base_url: "http://athena.lan:8090/v1"
+  model: "your-vision-model"
+  api_key: ""
+  reasoning_effort: ""
+  max_tokens: 0
 
 # Meural Canvas devices (optional)
 meural:
@@ -303,8 +334,10 @@ display:
 | `albumAsset.delete` | Take an image out of the input album (Manage → Remove from album); the photo itself stays in Immich |
 | `asset.delete` | Move a crop's old copy to the Immich trash when re-uploading it, skipping it or deleting it |
 | `face.read` (optional) | Start new crops on the people in the photo. Without it new crops start centered and everything else works; if you add it later, the next sync picks it up |
+| `tag.read`, `tag.create`, `tag.asset` (AI metadata) | Find, create and attach tags to uploaded crops |
+| `asset.update` (AI metadata) | Write descriptions to uploaded crops |
 
-`asset.update` isn't needed: re-uploading a crop uploads a new asset and trashes
+Without AI metadata, `asset.update` isn't needed: re-uploading a crop uploads a new asset and trashes
 the old one, since Immich v3 removed in-place replacement. Nothing is ever
 permanently deleted. Without `asset.delete`, re-uploads fail after uploading the
 new crop, leaving the old one in the output album.
@@ -501,6 +534,11 @@ endpoints take `{"identifier": "<asset-id>", ...}` and respond with the updated
 - `POST /complete`: upload an image's saved crops that aren't already in Immich
 - `POST /upload-single`: upload one orientation (`orientation`)
 - `POST /upload-all`: start uploading every new or changed crop (background job)
+- `POST /metadata/run`: process pending cropped photos (background job)
+- `POST /metadata/{asset_id}/run`: generate, regenerate or apply one image's metadata (`regenerate`, `apply_only`, `overwrite`)
+- `PUT /metadata/{asset_id}/draft`: save edited `tags` and `description` locally
+- `POST /metadata/{asset_id}/suggestion`: restore the latest AI suggestion locally
+- `POST /metadata/models`, `POST /metadata/test`: list models and test image support for the connection entered in Settings
 - `GET /settings`: current settings (Immich, Meural devices, crop sizes, sync interval, frame finish), without the API key (`has_api_key` instead), and `configured`
 - `PUT /settings`: validate, save and apply settings; a blank `immich.api_key` keeps the saved key for the saved URL
 - `POST /settings/albums`: list albums for a `url` and `api_key` before saving (same blank-key rule)

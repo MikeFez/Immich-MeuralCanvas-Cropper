@@ -36,6 +36,8 @@ DEFAULT_SETTINGS = {
     "meural": {"devices": []},
     "sync": {"interval_minutes": 15},  # 0 turns scheduled syncs off
     "display": {"frame": "light-wood"},  # the frame drawn around Review previews
+    "metadata": {"enabled": False, "base_url": "", "model": "", "api_key": "",
+                 "reasoning_effort": "", "max_tokens": 0},
 }
 FRAMES = ("light-wood", "dark-wood", "black", "white")  # the Meural Canvas II finishes
 ORIENTATIONS = ("portrait", "landscape")
@@ -175,8 +177,38 @@ def validate_settings(data):
     if frame not in FRAMES:
         raise ValueError(f"Frame must be one of: {', '.join(FRAMES)}")
 
+    metadata = data.get("metadata") if "metadata" in data else settings.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("Metadata settings must be an object")
+    enabled = metadata.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("Automatic metadata must be true or false")
+    base_url = metadata.get("base_url", "")
+    base_url = base_url.strip().rstrip("/") if isinstance(base_url, str) else ""
+    model = metadata.get("model", "")
+    model = model.strip() if isinstance(model, str) else ""
+    if base_url:
+        parsed = urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or not base_url.endswith("/v1"):
+            raise ValueError("LLM base URL must start with http:// or https:// and end in /v1")
+    if enabled and (not base_url or not model):
+        raise ValueError("Automatic metadata needs an LLM URL and model")
+    key = metadata.get("api_key", "")
+    key = key.strip() if isinstance(key, str) else ""
+    if not key and base_url == settings.get("metadata", {}).get("base_url"):
+        key = settings["metadata"].get("api_key", "")
+    effort = metadata.get("reasoning_effort", "")
+    effort = effort.strip() if isinstance(effort, str) else ""
+    if effort not in ("", "none", "low", "medium", "high"):
+        raise ValueError("Reasoning effort must be none, low, medium or high")
+    max_tokens = metadata.get("max_tokens", 0)
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 0 <= max_tokens <= 65536:
+        raise ValueError("LLM max tokens must be between 0 and 65536")
+
     return {"dimensions": sizes, "immich": {**login, **albums}, "meural": {"devices": devices},
-            "sync": {"interval_minutes": interval}, "display": {"frame": frame}}
+            "sync": {"interval_minutes": interval}, "display": {"frame": frame},
+            "metadata": {"enabled": enabled, "base_url": base_url, "model": model,
+                         "api_key": key, "reasoning_effort": effort, "max_tokens": max_tokens}}
 
 
 def save_settings(new):

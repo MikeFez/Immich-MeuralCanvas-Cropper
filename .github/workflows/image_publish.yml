@@ -41,7 +41,7 @@ jobs:
         run: |
           python -B tests/serve_fixture.py > /tmp/meural-fixture.log 2>&1 &
           fixture_pid=$!
-          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
           python - <<'PY'
           import time
           import urllib.request
@@ -56,9 +56,32 @@ jobs:
               raise SystemExit('Fixture server failed to start')
           PY
           npm run test:browser
+      - name: Metadata pane browser regressions
+        env:
+          CI: 'true'
+        run: |
+          METADATA_BROWSER_FIXTURE=1 python -B tests/serve_fixture.py > /tmp/meural-metadata-fixture.log 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' EXIT
+          python - <<'PY'
+          import time
+          import urllib.request
+          for attempt in range(100):
+              try:
+                  with urllib.request.urlopen('http://127.0.0.1:5087/health', timeout=1) as response:
+                      if response.status == 200:
+                          break
+              except OSError:
+                  time.sleep(0.1)
+          else:
+              raise SystemExit('Metadata fixture server failed to start')
+          PY
+          npm run test:metadata-browser
       - name: Fixture logs on failure
         if: failure()
-        run: cat /tmp/meural-fixture.log 2>/dev/null || true
+        run: |
+          cat /tmp/meural-fixture.log 2>/dev/null || true
+          cat /tmp/meural-metadata-fixture.log 2>/dev/null || true
 
   build-and-push-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -281,6 +281,33 @@ class ImmichHandler:
         """Move an asset to the Immich trash (recoverable until the trash empties)."""
         self._make_request("DELETE", "/assets", json={"ids": [asset_id]})
 
+    def get_asset_details(self, asset_id):
+        return self._make_request('GET', f'/assets/{asset_id}')
+
+    def get_tags(self):
+        result = self._make_request('GET', '/tags')
+        if not isinstance(result, list):
+            raise ValueError('Invalid Immich tags response')
+        return result
+
+    def create_tag(self, name):
+        return self._make_request('POST', '/tags', json={'name': name})
+
+    def tag_asset(self, tag_id, asset_id):
+        result = self._make_request('PUT', f'/tags/{tag_id}/assets', json={'ids': [asset_id]})
+        if not isinstance(result, list) or not any(item.get('id') == asset_id and item.get('success')
+                                                     for item in result):
+            raise RuntimeError('Immich did not attach the tag')
+
+    def untag_asset(self, tag_id, asset_id):
+        result = self._make_request('DELETE', f'/tags/{tag_id}/assets', json={'ids': [asset_id]})
+        if not isinstance(result, list) or not any(item.get('id') == asset_id and item.get('success')
+                                                     for item in result):
+            raise RuntimeError('Immich did not remove the tag')
+
+    def update_description(self, asset_id, description):
+        self._make_request('PATCH', f'/assets/{asset_id}', json={'description': description})
+
     def add_assets_to_album(self, album_id: str, asset_ids: List[str]) -> bool:
         """Add assets to a specified album"""
         try:

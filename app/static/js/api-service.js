@@ -69,6 +69,11 @@ async function refreshImages() {
     if (!updated) showView('no-image-view');
     else if (current.source_version !== updated.source_version) selectImage(updated.asset_id);
     refreshManageModal();
+    if (typeof refreshMetadataPane === 'function' &&
+        document.getElementById('metadata-modal')?.style.display !== 'none' &&
+        !(typeof metadataHasUnsavedEdits === 'function' && metadataHasUnsavedEdits())) {
+        await refreshMetadataPane();
+    }
 }
 
 /**

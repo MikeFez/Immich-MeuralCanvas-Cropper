@@ -17,6 +17,15 @@ immich:
   # output_album_portrait_id: "YOUR_PORTRAIT_ALBUM_ID"
   # output_album_landscape_id: "YOUR_LANDSCAPE_ALBUM_ID"
 
+# Optional AI tags and descriptions for cropped photos only
+metadata:
+  enabled: false  # automatically analyze and apply after upload
+  base_url: "http://athena.lan:8090/v1"  # OpenAI-compatible endpoint, including /v1
+  model: "YOUR_VISION_MODEL"  # must accept image inputs
+  api_key: ""  # optional bearer token
+  reasoning_effort: ""  # optional: none, low, medium, high
+  max_tokens: 0  # 0 uses the server default
+
 # Meural Canvas configuration
 meural:
   devices:

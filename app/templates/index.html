@@ -37,6 +37,9 @@
             <button id="btn-manage" class="header-button" title="Sync, upload and manage processed images">
                 <i class="fas fa-list"></i> <span class="header-button-label">Manage</span>
             </button>
+            <button id="btn-metadata" class="header-button" title="Review tags and descriptions for cropped photos">
+                <i class="fas fa-tags"></i> <span class="header-button-label">Metadata</span>
+            </button>
             <button id="btn-settings" class="header-button" title="Immich, Meural and crop settings">
                 <i class="fas fa-cog"></i> <span class="header-button-label">Settings</span>
             </button>
@@ -228,6 +231,34 @@
         </div>
     </div>
 
+    <!-- Image-level metadata workspace -->
+    <div id="metadata-modal" class="manage-modal metadata-modal" style="display: none;">
+        <div class="manage-modal-content metadata-content" role="dialog" aria-modal="true" aria-labelledby="metadata-title">
+            <div class="manage-modal-header">
+                <h2 id="metadata-title"><i class="fas fa-tags"></i> Crop Metadata</h2>
+                <button id="metadata-close" class="manage-modal-close" aria-label="Close metadata"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="metadata-toolbar">
+                <button id="metadata-process-all" class="btn btn-meural"><i class="fas fa-play"></i> Process pending</button>
+                <label for="metadata-filter">Show</label>
+                <select id="metadata-filter" class="form-select form-select-sm">
+                    <option value="all">All cropped photos</option>
+                    <option value="needs analysis">Needs analysis</option>
+                    <option value="pending upload">Pending upload</option>
+                    <option value="needs review">Needs review</option>
+                    <option value="needs apply">Needs apply</option>
+                    <option value="applied">Applied</option>
+                    <option value="error">Error</option>
+                </select>
+                <span id="metadata-count" class="form-text"></span>
+            </div>
+            <div class="metadata-layout">
+                <div id="metadata-list" class="metadata-list" aria-label="Cropped photos"></div>
+                <div id="metadata-detail" class="metadata-detail"><p class="text-muted">Select a cropped photo to review its metadata.</p></div>
+            </div>
+        </div>
+    </div>
+
     <!-- Settings Modal -->
     <!-- Gallery: every crop of one orientation, framed; click one for a large view. -->
     <div id="gallery-modal" class="manage-modal gallery-modal" style="display: none;">
@@ -314,6 +345,8 @@
                             <code>album.read</code>, <code>asset.read</code>, <code>asset.download</code>,
                             <code>asset.upload</code>, <code>asset.delete</code>,
                             <code>albumAsset.create</code> and <code>albumAsset.delete</code>.
+                            AI metadata also needs <code>tag.read</code>, <code>tag.create</code>,
+                            <code>tag.asset</code> and <code>asset.update</code>.
                         </div>
                         <div class="col-12 d-flex align-items-center gap-2">
                             <button type="button" name="load_albums" class="btn btn-sm btn-outline-secondary">
@@ -356,6 +389,46 @@
                                 <span class="input-group-text">minutes</span>
                             </div>
                             <div class="form-text">Checks the input album for new and changed photos; 0 turns it off</div>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="settings-section">
+                    <h3>AI metadata</h3>
+                    <p class="form-text">One vision analysis creates tags and a description for each cropped photo. Review and edit them in Metadata.</p>
+                    <div class="row g-3">
+                        <div class="col-12 form-check ms-2">
+                            <input id="settings-metadata-enabled" name="metadata_enabled" class="form-check-input" type="checkbox">
+                            <label class="form-check-label" for="settings-metadata-enabled">Automatically analyze and apply after upload</label>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="settings-metadata-url">OpenAI-compatible base URL</label>
+                            <input id="settings-metadata-url" name="metadata_url" class="form-control" type="url" placeholder="http://athena.lan:8090/v1">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="settings-metadata-key">API key (optional)</label>
+                            <input id="settings-metadata-key" name="metadata_key" class="form-control" type="password" autocomplete="new-password" placeholder="Leave blank if not needed">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="settings-metadata-model">Vision model</label>
+                            <input id="settings-metadata-model" name="metadata_model" class="form-control" list="metadata-model-options" placeholder="Select or enter a model">
+                            <datalist id="metadata-model-options"></datalist>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label" for="settings-metadata-effort">Reasoning effort</label>
+                            <select id="settings-metadata-effort" name="metadata_effort" class="form-select">
+                                <option value="">Server default</option><option value="none">None</option>
+                                <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label" for="settings-metadata-tokens">Max output tokens</label>
+                            <input id="settings-metadata-tokens" name="metadata_tokens" class="form-control" type="number" min="0" max="65536" step="1">
+                        </div>
+                        <div class="col-12 d-flex align-items-center gap-2 flex-wrap">
+                            <button type="button" name="metadata_models" class="btn btn-sm btn-outline-secondary">Load models</button>
+                            <button type="button" name="metadata_test" class="btn btn-sm btn-outline-secondary">Test image model</button>
+                            <span id="metadata-connection-status" class="form-text"></span>
                         </div>
                     </div>
                 </section>
@@ -449,5 +522,6 @@
     <script src="/static/js/manage-service.js"></script>
     <script src="/static/js/gallery-service.js"></script>
     <script src="/static/js/settings-service.js"></script>
+    <script src="/static/js/metadata-service.js"></script>
 </body>
 </html>
