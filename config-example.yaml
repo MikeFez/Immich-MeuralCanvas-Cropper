@@ -20,7 +20,7 @@ immich:
 # Optional AI tags and descriptions for cropped photos only
 metadata:
   enabled: false  # automatically analyze and apply after upload
-  base_url: "http://athena.lan:8090/v1"  # OpenAI-compatible endpoint, including /v1
+  base_url: "http://your-llm-host:8080/v1"  # OpenAI-compatible endpoint, including /v1
   model: "YOUR_VISION_MODEL"  # must accept image inputs
   api_key: ""  # optional bearer token
   reasoning_effort: ""  # optional: none, low, medium, high

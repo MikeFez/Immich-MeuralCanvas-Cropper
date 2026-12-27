@@ -246,7 +246,7 @@ crop assets in Immich; the original photo is never changed. The pane lets you
 edit, regenerate, save a draft, apply, retry failures, and process older crops.
 
 In Settings, enter an OpenAI-compatible base URL ending in `/v1` (for example,
-`http://athena.lan:8090/v1`), select a **vision-capable** model, and optionally
+`http://your-llm-host:8080/v1`), select a **vision-capable** model, and optionally
 enter a bearer API key. **Load models** lists server models; **Test image model**
 checks that the selected model can see image input. If the app runs in Docker,
 the endpoint hostname must be reachable from the container. Turn on automatic
@@ -293,7 +293,7 @@ immich:
 # Optional vision model for tags and descriptions on uploaded crops
 metadata:
   enabled: false
-  base_url: "http://athena.lan:8090/v1"
+  base_url: "http://your-llm-host:8080/v1"
   model: "your-vision-model"
   api_key: ""
   reasoning_effort: ""

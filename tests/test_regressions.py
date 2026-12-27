@@ -1375,7 +1375,7 @@ class CropRegressionTests(unittest.TestCase):
     def test_metadata_settings_are_optional_and_key_is_redacted(self):
         self.keep_settings()
         payload = self.settings_payload()
-        payload['metadata'] = {'enabled': True, 'base_url': 'http://athena.lan:8090/v1',
+        payload['metadata'] = {'enabled': True, 'base_url': 'http://llm.test:8080/v1',
                                'model': 'vision-model', 'api_key': 'private-test-key',
                                'reasoning_effort': 'low', 'max_tokens': 4096}
         response = self.client.put('/settings', json=payload)
@@ -1385,7 +1385,7 @@ class CropRegressionTests(unittest.TestCase):
         payload['metadata']['api_key'] = ''
         self.assertEqual(self.client.put('/settings', json=payload).status_code, 200)
         self.assertEqual(self.app.config.settings['metadata']['api_key'], 'private-test-key')
-        payload['metadata']['base_url'] = 'http://another.lan:8090/v1'
+        payload['metadata']['base_url'] = 'http://another.test:8080/v1'
         self.assertEqual(self.client.put('/settings', json=payload).status_code, 200)
         self.assertEqual(self.app.config.settings['metadata']['api_key'], '')
 
