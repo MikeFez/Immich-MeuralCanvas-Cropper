@@ -1389,6 +1389,14 @@ class CropRegressionTests(unittest.TestCase):
         self.assertEqual(self.client.put('/settings', json=payload).status_code, 200)
         self.assertEqual(self.app.config.settings['metadata']['api_key'], '')
 
+    def test_metadata_model_list_uses_the_standard_success_response(self):
+        with patch.object(self.app.metadata_flow, 'list_models', return_value=['vision-model']) as models:
+            response = self.client.post('/metadata/models', json={
+                'base_url': 'http://llm.test:8080/v1', 'model': ''})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {'success': True, 'models': ['vision-model']})
+        self.assertEqual(models.call_args.args[0]['base_url'], 'http://llm.test:8080/v1')
+
     def test_metadata_analyzes_once_and_applies_to_both_uploaded_crops(self):
         self.save()
         self.uploaded('portrait')

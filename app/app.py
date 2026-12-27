@@ -311,7 +311,7 @@ def metadata_login(data):
 def metadata_models():
     login = metadata_login(request.get_json(silent=True) or {})
     try:
-        return jsonify(models=metadata_flow.list_models(login))
+        return jsonify(success=True, models=metadata_flow.list_models(login))
     except requests.RequestException as error:
         abort(502, f'Could not list models: {error}')
 
